@@ -1,0 +1,55 @@
+#pragma once
+
+#include <windows.h>
+#include <atomic>
+#include <thread>
+
+#include "ring_buffer.h"
+
+namespace gab {
+
+// WASAPI loopback capture of the default render (output) device, running on
+// its own dedicated thread. All COM/WASAPI calls stay entirely inside this
+// thread - callers only ever touch plain ints/floats.
+class WasapiLoopbackCapture {
+public:
+    WasapiLoopbackCapture();
+    ~WasapiLoopbackCapture();
+
+    WasapiLoopbackCapture(const WasapiLoopbackCapture&) = delete;
+    WasapiLoopbackCapture& operator=(const WasapiLoopbackCapture&) = delete;
+
+    // Starts the capture thread and blocks until it's confirmed running or
+    // failed. Returns 0 on success, non-zero on failure (see GetLastErrorCode).
+    // A no-op returning 0 if already capturing.
+    int Start();
+
+    // Signals the capture thread to stop and joins it. Safe to call even if
+    // not currently capturing.
+    void Stop();
+
+    size_t GetLatestSamples(float* destination, size_t maxSamples);
+
+    int GetSampleRate() const { return sampleRate_.load(); }
+    int GetChannelCount() const { return channelCount_.load(); }
+    unsigned int GetMillisecondsSinceLastData() const;
+    unsigned int GetLastErrorCode() const { return lastError_.load(); }
+
+private:
+    static constexpr size_t kRingBufferCapacity = 1 << 18; // ~2.7s at 48kHz stereo
+
+    void CaptureThreadMain();
+
+    std::thread thread_;
+    std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> capturing_{false};
+    HANDLE readyEvent_ = nullptr;
+
+    RingBuffer ringBuffer_{kRingBufferCapacity};
+    std::atomic<int> sampleRate_{0};
+    std::atomic<int> channelCount_{0};
+    std::atomic<unsigned int> lastError_{0};
+    std::atomic<ULONGLONG> lastDataTickMs_{0};
+};
+
+} // namespace gab
