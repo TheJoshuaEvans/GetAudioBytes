@@ -5,6 +5,16 @@
 namespace {
 // Single global capture instance - this library is deliberately scoped to
 // "capture the one default output device," not a multi-session API.
+//
+// Its destructor calls Stop(), which joins the capture thread, as a safety
+// net if a caller forgets to call GAB_Stop(). That join is bounded to
+// roughly 500ms (the capture loop's wait period), so it shouldn't hang, but
+// running any blocking synchronization from a global object's destructor is
+// inherently risky on Windows: for a DLL, that destructor can run during
+// DLL_PROCESS_DETACH, where blocking on another thread is documented as
+// unsafe (loader-lock deadlock risk if that thread touches COM/other DLLs).
+// Don't rely on this - callers must call GAB_Stop() explicitly before the
+// process exits or the DLL is unloaded.
 gab::WasapiLoopbackCapture g_capture;
 }
 

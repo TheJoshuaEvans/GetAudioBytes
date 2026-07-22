@@ -18,12 +18,17 @@ extern "C" {
 /* Starts capturing whatever is currently playing on the default Windows output
  * device (WASAPI loopback - system audio, not the microphone). Returns 0 on
  * success; on failure, returns a non-zero code and GAB_GetLastErrorCode()
- * holds the underlying HRESULT. Calling this while already capturing is a
- * no-op that returns 0. */
+ * holds the underlying HRESULT (or ERROR_BUSY if a previous GAB_Start() is
+ * still starting up - see below). Calling this while already capturing is a
+ * no-op that returns 0. Safe to call from multiple threads/concurrently. */
 GAB_API int GAB_Start(void);
 
 /* Stops capturing and releases the underlying audio device. Safe to call
- * even if not currently capturing. */
+ * even if not currently capturing, and safe to call concurrently with
+ * itself or GAB_Start(). Call this explicitly before your process exits or
+ * unloads this DLL - don't rely on process/DLL teardown to do it for you,
+ * since that can run at a point where blocking on another thread is
+ * unsafe. */
 GAB_API void GAB_Stop(void);
 
 /* Copies the most recent up-to-maxSamples interleaved float samples

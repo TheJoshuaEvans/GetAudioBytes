@@ -23,6 +23,14 @@ constexpr GUID kSubTypeIeeeFloat = {
 constexpr HRESULT kErrorUnexpectedFormat = 0xA0000001;
 
 bool IsFloatFormat(const WAVEFORMATEX* fmt) {
+    // Bit depth matters here, not just the tag/subtype: downstream code
+    // reinterpret_casts capture buffers straight to `const float*` (4 bytes
+    // per sample). WAVE_FORMAT_IEEE_FLOAT technically permits other widths
+    // (e.g. 64-bit double), which would silently misinterpret every sample
+    // without this check - real WASAPI shared-mode mix formats are always
+    // 32-bit float in practice, but nothing stops a future/odd driver from
+    // reporting otherwise.
+    if (fmt->wBitsPerSample != 32) return false;
     if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) return true;
     if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize >= 22) {
         const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt);
@@ -40,7 +48,22 @@ WasapiLoopbackCapture::~WasapiLoopbackCapture() {
 }
 
 int WasapiLoopbackCapture::Start() {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+
     if (capturing_.load()) return 0;
+
+    if (thread_.joinable()) {
+        // A previous Start() timed out waiting for WASAPI init but the
+        // thread is still out there, still finishing (or failing) that init
+        // call. Don't spawn a second thread on top of it: reassigning
+        // thread_ while it's still joinable would call std::terminate(),
+        // and even without that, we'd end up with two capture threads
+        // running concurrently and only one of them reachable. Report busy
+        // instead - callers can retry, or call Stop() to wait for the
+        // stuck attempt to resolve.
+        lastError_ = static_cast<unsigned int>(HRESULT_FROM_WIN32(ERROR_BUSY));
+        return -1;
+    }
 
     stopRequested_ = false;
     lastError_ = 0;
@@ -56,24 +79,39 @@ int WasapiLoopbackCapture::Start() {
     // SetEvent before we reach WaitForSingleObject, so there's no missed-
     // signal race here. Timeout is a safety net against a hung thread.
     DWORD waitResult = WaitForSingleObject(readyEvent_, 5000);
-    CloseHandle(readyEvent_);
-    readyEvent_ = nullptr;
 
     if (waitResult != WAIT_OBJECT_0) {
-        // The thread never signaled readiness within the timeout - it's
-        // presumably stuck in a blocking COM call before ever reaching its
-        // own stopRequested_ check, so joining here could hang just as long.
-        // Detach and let it die on its own rather than trading one hang for
-        // another; capturing_ is still false so Start() correctly reports
-        // failure.
+        // The thread never signaled readiness within the timeout. It might
+        // be genuinely stuck, or its WASAPI init calls might just be slow -
+        // there's no way to tell from here, and no way to cancel a COM call
+        // that's already in flight. Report failure now, but deliberately do
+        // NOT detach the thread or close readyEvent_ here: the thread may
+        // still read/signal that handle later (in the fail() lambda below,
+        // or right before entering its capture loop), and closing it out
+        // from under it would mean signaling a HANDLE value Windows may
+        // have already recycled for something unrelated. Detaching would
+        // also make the thread permanently unreachable if it does go on to
+        // succeed. Leaving thread_ joinable means a later Stop() can still
+        // join it (blocking until whatever it was doing resolves), and the
+        // thread_.joinable() check above stops a later Start() from racing
+        // a second thread into existence in the meantime.
         stopRequested_ = true;
-        if (thread_.joinable()) thread_.detach();
         lastError_ = static_cast<unsigned int>(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
         return -1;
     }
 
+    // Past this point the capture thread is guaranteed done touching
+    // readyEvent_ - it only ever signals it once, either here or from a
+    // setup failure - so it's safe to close now.
+    CloseHandle(readyEvent_);
+    readyEvent_ = nullptr;
+
     if (!capturing_.load()) {
-        if (thread_.joinable()) thread_.join();
+        // Setup failed synchronously (fail() ran and signaled readyEvent_
+        // before the timeout above could fire). The thread is already
+        // returning; join it now so thread_ goes back to non-joinable and a
+        // future Start() can proceed normally.
+        thread_.join();
         return -1;
     }
 
@@ -81,10 +119,21 @@ int WasapiLoopbackCapture::Start() {
 }
 
 void WasapiLoopbackCapture::Stop() {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+
     if (!thread_.joinable()) return;
     stopRequested_ = true;
     thread_.join();
     capturing_ = false;
+
+    // If a prior Start() timed out, readyEvent_ was deliberately left open
+    // (see the comment in Start()). Now that the thread has fully returned,
+    // it's guaranteed to never touch that handle again, so it's ours to
+    // close.
+    if (readyEvent_) {
+        CloseHandle(readyEvent_);
+        readyEvent_ = nullptr;
+    }
 }
 
 size_t WasapiLoopbackCapture::GetLatestSamples(float* destination, size_t maxSamples) {
@@ -169,6 +218,7 @@ void WasapiLoopbackCapture::CaptureThreadMain() {
     lastError_ = 0;
     SetEvent(readyEvent_);
 
+    bool runtimeFailure = false;
     {
         std::vector<float> silence;
 
@@ -179,7 +229,7 @@ void WasapiLoopbackCapture::CaptureThreadMain() {
 
             UINT32 packetLength = 0;
             hr = captureClient->GetNextPacketSize(&packetLength);
-            if (FAILED(hr)) break;
+            if (FAILED(hr)) { runtimeFailure = true; break; }
 
             while (packetLength != 0) {
                 BYTE* data = nullptr;
@@ -187,7 +237,7 @@ void WasapiLoopbackCapture::CaptureThreadMain() {
                 DWORD flags = 0;
 
                 hr = captureClient->GetBuffer(&data, &numFrames, &flags, nullptr, nullptr);
-                if (FAILED(hr)) break;
+                if (FAILED(hr)) { runtimeFailure = true; break; }
 
                 size_t sampleCount = static_cast<size_t>(numFrames) * channelCount_.load();
 
@@ -202,16 +252,30 @@ void WasapiLoopbackCapture::CaptureThreadMain() {
                 lastDataTickMs_ = GetTickCount64();
 
                 hr = captureClient->ReleaseBuffer(numFrames);
-                if (FAILED(hr)) break;
+                if (FAILED(hr)) { runtimeFailure = true; break; }
 
                 hr = captureClient->GetNextPacketSize(&packetLength);
-                if (FAILED(hr)) break;
+                if (FAILED(hr)) { runtimeFailure = true; break; }
             }
+            if (runtimeFailure) break;
         }
     }
 
     audioClient->Stop();
     if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
+
+    // Whether we got here via stopRequested_ or a runtime failure, the
+    // thread is about to exit either way - capturing_ must reflect that so
+    // a dead capture doesn't masquerade as a live one forever (Stop() also
+    // sets this after join(), but that only runs if someone actually calls
+    // Stop(); a failure nobody asked for otherwise leaves capturing_ stuck
+    // true and Start() a permanent no-op). On a genuine runtime failure,
+    // also record it so GAB_GetLastErrorCode() reflects why capture died
+    // instead of staying at the stale 0 from the successful start.
+    capturing_ = false;
+    if (runtimeFailure) {
+        lastError_ = static_cast<unsigned int>(hr);
+    }
 
 cleanup:
     if (captureClient) captureClient->Release();

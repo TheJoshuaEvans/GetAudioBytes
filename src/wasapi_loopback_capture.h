@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <atomic>
+#include <mutex>
 #include <thread>
 
 #include "ring_buffer.h"
@@ -21,11 +22,18 @@ public:
 
     // Starts the capture thread and blocks until it's confirmed running or
     // failed. Returns 0 on success, non-zero on failure (see GetLastErrorCode).
-    // A no-op returning 0 if already capturing.
+    // A no-op returning 0 if already capturing. Safe to call concurrently
+    // with itself/Stop() from multiple threads - internally serialized. If a
+    // previous Start() timed out but its WASAPI init call is still in
+    // flight, this returns failure immediately (ERROR_BUSY) rather than
+    // racing a second capture thread into existence.
     int Start();
 
     // Signals the capture thread to stop and joins it. Safe to call even if
-    // not currently capturing.
+    // not currently capturing, and safe to call concurrently with itself or
+    // Start(). Note: if a previous Start() timed out while WASAPI init was
+    // merely slow rather than hung, Stop() may block until that init call
+    // finally returns - there's no way to cancel a COM call in flight.
     void Stop();
 
     size_t GetLatestSamples(float* destination, size_t maxSamples);
@@ -40,6 +48,11 @@ private:
 
     void CaptureThreadMain();
 
+    // Guards thread_/readyEvent_ against concurrent Start()/Stop() calls.
+    // The capture thread itself never takes this lock - it only touches the
+    // atomics below - so it can never deadlock against a caller blocked in
+    // Stop().
+    std::mutex controlMutex_;
     std::thread thread_;
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> capturing_{false};

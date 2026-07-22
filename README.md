@@ -71,6 +71,12 @@ of failing cleanly:
 static extern int GAB_Start();
 ```
 
+Always call `GAB_Stop()` explicitly (e.g. from `OnDestroy`/`OnApplicationQuit`)
+before the Editor or Player process exits, rather than relying on the DLL
+being torn down for you - stopping the capture thread cleanly requires
+joining it, and that's only safe to do while your own code is still in
+control, not during implicit process/DLL teardown.
+
 ## License
 
 MIT - see [LICENSE](LICENSE).
