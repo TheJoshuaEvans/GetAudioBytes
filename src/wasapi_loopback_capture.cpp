@@ -126,6 +126,14 @@ void WasapiLoopbackCapture::Stop() {
     thread_.join();
     capturing_ = false;
 
+    // The capture thread is guaranteed done writing at this point (we just
+    // joined it), so it's safe to drop whatever's left in the buffer here.
+    // Without this, a session stopped with unread samples still pending
+    // would leak them into the next session - GAB_GetLatestSamples/
+    // GAB_DrainSamples would hand back stale audio from before this Stop()
+    // instead of the "0 samples, nothing captured yet" their docs promise.
+    ringBuffer_.Reset();
+
     // If a prior Start() timed out, readyEvent_ was deliberately left open
     // (see the comment in Start()). Now that the thread has fully returned,
     // it's guaranteed to never touch that handle again, so it's ours to
@@ -137,7 +145,18 @@ void WasapiLoopbackCapture::Stop() {
 }
 
 size_t WasapiLoopbackCapture::GetLatestSamples(float* destination, size_t maxSamples) {
+    // A runtime failure mid-capture (see CaptureThreadMain) clears capturing_
+    // without going through Stop(), so ringBuffer_.Reset() won't have run
+    // yet - check capturing_ directly rather than relying on the buffer
+    // being empty, so this reliably returns 0 exactly when the docs promise
+    // it, not just after someone happens to call Stop().
+    if (!capturing_.load()) return 0;
     return ringBuffer_.ReadLatest(destination, maxSamples);
+}
+
+size_t WasapiLoopbackCapture::DrainSamples(float* destination, size_t maxSamples) {
+    if (!capturing_.load()) return 0;
+    return ringBuffer_.Drain(destination, maxSamples);
 }
 
 unsigned int WasapiLoopbackCapture::GetMillisecondsSinceLastData() const {

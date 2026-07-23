@@ -21,6 +21,9 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Run tests
+        run: .\build\Release\ring_buffer_test.exe
+
       - name: Get short SHA
         id: sha
         shell: bash

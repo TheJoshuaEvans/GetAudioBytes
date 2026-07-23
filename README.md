@@ -30,6 +30,7 @@ that can P/Invoke or `LoadLibrary` a native library.
 int          GAB_Start(void);                                    // 0 = success
 void         GAB_Stop(void);
 int          GAB_GetLatestSamples(float* buffer, int maxSamples); // peeks the most recent window, interleaved
+int          GAB_DrainSamples(float* buffer, int maxSamples);     // consumes samples once, for continuous playback
 int          GAB_GetSampleRate(void);
 int          GAB_GetChannelCount(void);
 unsigned int GAB_GetMillisecondsSinceLastData(void);              // for silence/stall detection
@@ -41,7 +42,11 @@ Deliberately polling-based rather than callback-based - call
 No callback ever crosses the native/managed boundary. `GAB_GetLatestSamples`
 is a peek (not a drain), so repeated calls return overlapping windows of
 whatever's most recently arrived - the right shape for fixed-size FFT
-windows. Use `GAB_GetMillisecondsSinceLastData` to tell "quiet" apart from
+windows. `GAB_DrainSamples` is the other shape: a true consuming read that
+advances its own cursor so each sample comes back exactly once, for callers
+streaming continuous playback (e.g. feeding a Unity `AudioClip`'s
+`PCMReaderCallback`) instead of taking FFT snapshots. Use
+`GAB_GetMillisecondsSinceLastData` to tell "quiet" apart from
 "stalled", since loopback capture simply stops delivering packets when the
 system goes silent.
 

@@ -33,6 +33,11 @@ GAB_API int GAB_GetLatestSamples(float* buffer, int maxSamples) {
     return static_cast<int>(g_capture.GetLatestSamples(buffer, static_cast<size_t>(maxSamples)));
 }
 
+GAB_API int GAB_DrainSamples(float* buffer, int maxSamples) {
+    if (!buffer || maxSamples <= 0) return 0;
+    return static_cast<int>(g_capture.DrainSamples(buffer, static_cast<size_t>(maxSamples)));
+}
+
 GAB_API int GAB_GetSampleRate(void) {
     return g_capture.GetSampleRate();
 }

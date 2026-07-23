@@ -37,6 +37,7 @@ public:
     void Stop();
 
     size_t GetLatestSamples(float* destination, size_t maxSamples);
+    size_t DrainSamples(float* destination, size_t maxSamples);
 
     int GetSampleRate() const { return sampleRate_.load(); }
     int GetChannelCount() const { return channelCount_.load(); }
@@ -44,7 +45,13 @@ public:
     unsigned int GetLastErrorCode() const { return lastError_.load(); }
 
 private:
-    static constexpr size_t kRingBufferCapacity = 1 << 18; // ~2.7s at 48kHz stereo
+    // ~2.7s at 48kHz stereo. Rounded down to a multiple of 24 - lcm(1,2,4,6,8)
+    // - rather than a bare 1<<18: RingBuffer::Drain()/ReadLatest() cap their
+    // returned count at capacity on overrun, and if that count isn't a whole
+    // number of frames, an overrun would leave the drain cursor mid-frame,
+    // silently swapping channel order for the rest of the stream on anything
+    // other than a stereo device (e.g. a PC set to 5.1/7.1 output).
+    static constexpr size_t kRingBufferCapacity = (1 << 18) / 24 * 24;
 
     void CaptureThreadMain();
 

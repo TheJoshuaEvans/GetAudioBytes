@@ -42,6 +42,20 @@ GAB_API void GAB_Stop(void);
  * since a peek alone can't distinguish "quiet" from "stopped". */
 GAB_API int GAB_GetLatestSamples(float* buffer, int maxSamples);
 
+/* Copies up to maxSamples interleaved float samples (oldest-first, at
+ * GAB_GetChannelCount() channels per frame) into buffer, advancing an
+ * internal read cursor so each sample is returned exactly once across calls
+ * - a true consuming read, independent of GAB_GetLatestSamples()'s peek.
+ * Intended for callers streaming continuous playback (e.g. feeding a Unity
+ * AudioClip's PCMReaderCallback) rather than taking fixed-size FFT
+ * snapshots. Returns the number of samples actually written - fewer than
+ * maxSamples (possibly 0) if capture hasn't produced that much new data yet,
+ * or if not currently capturing; callers should zero-fill the remainder
+ * rather than leaving it stale. If the caller falls behind by more than the
+ * capture's internal buffer capacity, the backlog is dropped rather than
+ * ever replaying stale or overwritten samples. */
+GAB_API int GAB_DrainSamples(float* buffer, int maxSamples);
+
 /* Sample rate and channel count of the capture format, valid once GAB_Start()
  * has succeeded. Both return 0 if not currently capturing. */
 GAB_API int GAB_GetSampleRate(void);

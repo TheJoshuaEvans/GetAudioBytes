@@ -8,6 +8,10 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(MSVC)
+    add_compile_options(/W4)
+endif()
+
 add_library(GetAudioBytes SHARED
     src/get_audio_bytes.cpp
     src/wasapi_loopback_capture.cpp
@@ -23,3 +27,12 @@ set_target_properties(GetAudioBytes PROPERTIES
 
 add_executable(console_test examples/console_test/main.c)
 target_link_libraries(console_test PRIVATE GetAudioBytes)
+
+# RingBuffer isn't part of the DLL's public API, so this test compiles it
+# straight from source rather than linking against GetAudioBytes - and
+# unlike console_test, it needs no audio device to run.
+add_executable(ring_buffer_test
+    examples/ring_buffer_test/main.cpp
+    src/ring_buffer.cpp
+)
+target_include_directories(ring_buffer_test PRIVATE src)
