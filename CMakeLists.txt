@@ -10,6 +10,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
     add_compile_options(/W4)
+    # Statically link the CRT so GetAudioBytes.dll has no dependency on the VC++ Redistributable
+    # being installed on whatever machine runs it - it only exchanges plain ints/floats/pointers
+    # across the P/Invoke boundary (no cross-DLL heap ownership), so this is safe here.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 add_library(GetAudioBytes SHARED
