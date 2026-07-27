@@ -22,7 +22,11 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Run tests
-        run: .\build\Release\ring_buffer_test.exe
+        # Excludes tests labeled needs_audio_device (idempotency_test, leak_test) -
+        # they need a real default WASAPI render endpoint to pass, which hosted
+        # runners aren't guaranteed to have. Run the full suite locally with
+        # `ctest --test-dir build -C Release --output-on-failure` (no -LE filter).
+        run: ctest --test-dir build -C Release --output-on-failure -LE needs_audio_device
 
       - name: Get short SHA
         id: sha

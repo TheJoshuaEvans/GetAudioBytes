@@ -82,6 +82,15 @@ being torn down for you - stopping the capture thread cleanly requires
 joining it, and that's only safe to do while your own code is still in
 control, not during implicit process/DLL teardown.
 
+That said, this is only about a clean process exit - it's not a requirement
+for correctness in between. The native side is a single global session that
+outlives Unity's managed domain (a domain reload doesn't unload this DLL),
+so it doesn't matter if the C# wrapper is destroyed and recreated without
+ever routing a `GAB_Stop()` call through - including after the underlying
+capture died on its own (default device changed, another app grabbed
+exclusive mode, etc.). The next `GAB_Start()` detects and cleans up a dead
+session automatically rather than getting permanently stuck reporting busy.
+
 ## License
 
 MIT - see [LICENSE](LICENSE).

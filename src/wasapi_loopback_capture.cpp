@@ -53,16 +53,51 @@ int WasapiLoopbackCapture::Start() {
     if (capturing_.load()) return 0;
 
     if (thread_.joinable()) {
-        // A previous Start() timed out waiting for WASAPI init but the
-        // thread is still out there, still finishing (or failing) that init
-        // call. Don't spawn a second thread on top of it: reassigning
-        // thread_ while it's still joinable would call std::terminate(),
-        // and even without that, we'd end up with two capture threads
-        // running concurrently and only one of them reachable. Report busy
-        // instead - callers can retry, or call Stop() to wait for the
-        // stuck attempt to resolve.
-        lastError_ = static_cast<unsigned int>(HRESULT_FROM_WIN32(ERROR_BUSY));
-        return -1;
+        // capturing_ is false but a thread object is still sitting here in
+        // one of two very different situations, and treating them the same
+        // would leave capture permanently bricked:
+        //
+        //  1. A previous Start() timed out while WASAPI init was merely slow,
+        //     and that thread is still genuinely out there running it.
+        //  2. A previous session's thread already ran to completion entirely
+        //     on its own - e.g. CaptureThreadMain hit a runtime failure
+        //     (default device changed/removed, another app stole exclusive
+        //     mode, session invalidated) - and nobody has called Stop() to
+        //     reap it since. This is expected to happen without any caller
+        //     action: Unity can null out and regenerate the managed wrapper
+        //     around this DLL (domain reload, script recompile) without ever
+        //     routing a Stop() call to the native side first.
+        //
+        // A zero-timeout wait on the OS thread handle tells these apart
+        // without blocking: WAIT_OBJECT_0 means the thread has already
+        // exited, so it's safe to reap right here and fall through to start
+        // fresh. Anything else means case 1 - keep refusing with ERROR_BUSY
+        // rather than racing a second capture thread into existence on top
+        // of a still-running one.
+        if (WaitForSingleObject(thread_.native_handle(), 0) != WAIT_OBJECT_0) {
+            lastError_ = static_cast<unsigned int>(HRESULT_FROM_WIN32(ERROR_BUSY));
+            return -1;
+        }
+
+        thread_.join();
+        // Purge whatever the dead session left behind, same as Stop() does -
+        // otherwise stale pre-failure audio would leak into the new session
+        // as soon as capturing_ goes true again.
+        ringBuffer_.Reset();
+
+        // If the thread we just reaped belongs to a Start() that previously
+        // timed out (see the ERROR_TIMEOUT branch below), readyEvent_ was
+        // deliberately left open back then in case the thread signaled it
+        // later - and it did, or this thread couldn't have finished. Now
+        // that it's joined, that handle is guaranteed done being touched, so
+        // it's ours to close. Skipping this would leak one HANDLE every time
+        // this reap path fires: the CreateEventW() a few lines down
+        // overwrites readyEvent_ unconditionally, and it's the only member
+        // holding a reference to the old one.
+        if (readyEvent_) {
+            CloseHandle(readyEvent_);
+            readyEvent_ = nullptr;
+        }
     }
 
     stopRequested_ = false;

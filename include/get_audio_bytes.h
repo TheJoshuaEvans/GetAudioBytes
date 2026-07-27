@@ -20,7 +20,16 @@ extern "C" {
  * success; on failure, returns a non-zero code and GAB_GetLastErrorCode()
  * holds the underlying HRESULT (or ERROR_BUSY if a previous GAB_Start() is
  * still starting up - see below). Calling this while already capturing is a
- * no-op that returns 0. Safe to call from multiple threads/concurrently. */
+ * no-op that returns 0. Safe to call from multiple threads/concurrently.
+ *
+ * Self-heals from a prior session that ended on its own (e.g. the default
+ * device changed/disappeared, or another app grabbed exclusive mode) without
+ * anyone calling GAB_Stop() first - this call detects that the old capture
+ * thread has already exited and quietly cleans up before starting fresh, so
+ * a caller that lost track of a previous session (e.g. Unity regenerating
+ * its managed wrapper across a domain reload) doesn't need to know to call
+ * GAB_Stop() to recover. ERROR_BUSY is reserved for a previous GAB_Start()
+ * that's still genuinely in flight. */
 GAB_API int GAB_Start(void);
 
 /* Stops capturing and releases the underlying audio device. Safe to call

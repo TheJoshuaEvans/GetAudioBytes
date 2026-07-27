@@ -29,8 +29,26 @@ set_target_properties(GetAudioBytes PROPERTIES
     OUTPUT_NAME "GetAudioBytes"
 )
 
+enable_testing()
+
+# console_test is a manual tool, not an automated test - it always exits 0
+# and expects a human to eyeball the printed RMS level against whatever's
+# actually playing, so it's deliberately not registered with ctest below.
 add_executable(console_test examples/console_test/main.c)
 target_link_libraries(console_test PRIVATE GetAudioBytes)
+
+add_executable(idempotency_test examples/idempotency_test/main.c)
+target_link_libraries(idempotency_test PRIVATE GetAudioBytes)
+add_test(NAME idempotency_test COMMAND idempotency_test)
+# Needs a real default WASAPI render endpoint to pass - CI runners aren't
+# guaranteed to have one (the same reason console_test was never run in CI),
+# so this is excluded there by label rather than by hand-picking test names.
+set_tests_properties(idempotency_test PROPERTIES LABELS "needs_audio_device")
+
+add_executable(leak_test examples/leak_test/main.c)
+target_link_libraries(leak_test PRIVATE GetAudioBytes)
+add_test(NAME leak_test COMMAND leak_test)
+set_tests_properties(leak_test PROPERTIES LABELS "needs_audio_device")
 
 # RingBuffer isn't part of the DLL's public API, so this test compiles it
 # straight from source rather than linking against GetAudioBytes - and
@@ -40,3 +58,4 @@ add_executable(ring_buffer_test
     src/ring_buffer.cpp
 )
 target_include_directories(ring_buffer_test PRIVATE src)
+add_test(NAME ring_buffer_test COMMAND ring_buffer_test)
